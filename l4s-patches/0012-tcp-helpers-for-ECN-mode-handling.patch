@@ -1,0 +1,198 @@
+From 93681c413d295db9d651bd425d2a083d81933165 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Ilpo=20J=C3=A4rvinen?= <ij@kernel.org>
+Date: Sat, 1 Nov 2025 14:32:27 +0100
+Subject: [PATCH 12/54] tcp: helpers for ECN mode handling
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Create helpers for TCP ECN modes. No functional changes.
+
+Signed-off-by: Ilpo Järvinen <ij@kernel.org>
+Signed-off-by: Chia-Yu Chang <chia-yu.chang@nokia-bell-labs.com>
+---
+ include/net/tcp.h        | 44 ++++++++++++++++++++++++++++++++++++----
+ net/ipv4/tcp.c           |  2 +-
+ net/ipv4/tcp_dctcp.c     |  2 +-
+ net/ipv4/tcp_input.c     | 14 ++++++-------
+ net/ipv4/tcp_minisocks.c |  4 +++-
+ net/ipv4/tcp_output.c    |  6 +++---
+ 6 files changed, 55 insertions(+), 17 deletions(-)
+
+diff --git a/include/net/tcp.h b/include/net/tcp.h
+index 2aa2baccc9b7..2c34c61bedcc 100644
+--- a/include/net/tcp.h
++++ b/include/net/tcp.h
+@@ -373,10 +373,46 @@ static inline void tcp_dec_quickack_mode(struct sock *sk)
+ 	}
+ }
+ 
+-#define	TCP_ECN_OK		1
+-#define	TCP_ECN_QUEUE_CWR	2
+-#define	TCP_ECN_DEMAND_CWR	4
+-#define	TCP_ECN_SEEN		8
++#define	TCP_ECN_MODE_RFC3168	BIT(0)
++#define	TCP_ECN_QUEUE_CWR	BIT(1)
++#define	TCP_ECN_DEMAND_CWR	BIT(2)
++#define	TCP_ECN_SEEN		BIT(3)
++#define	TCP_ECN_MODE_ACCECN	BIT(4)
++
++#define	TCP_ECN_DISABLED	0
++#define	TCP_ECN_MODE_PENDING	(TCP_ECN_MODE_RFC3168 | TCP_ECN_MODE_ACCECN)
++#define	TCP_ECN_MODE_ANY	(TCP_ECN_MODE_RFC3168 | TCP_ECN_MODE_ACCECN)
++
++static inline bool tcp_ecn_mode_any(const struct tcp_sock *tp)
++{
++	return tp->ecn_flags & TCP_ECN_MODE_ANY;
++}
++
++static inline bool tcp_ecn_mode_rfc3168(const struct tcp_sock *tp)
++{
++	return (tp->ecn_flags & TCP_ECN_MODE_ANY) == TCP_ECN_MODE_RFC3168;
++}
++
++static inline bool tcp_ecn_mode_accecn(const struct tcp_sock *tp)
++{
++	return (tp->ecn_flags & TCP_ECN_MODE_ANY) == TCP_ECN_MODE_ACCECN;
++}
++
++static inline bool tcp_ecn_disabled(const struct tcp_sock *tp)
++{
++	return !tcp_ecn_mode_any(tp);
++}
++
++static inline bool tcp_ecn_mode_pending(const struct tcp_sock *tp)
++{
++	return (tp->ecn_flags & TCP_ECN_MODE_PENDING) == TCP_ECN_MODE_PENDING;
++}
++
++static inline void tcp_ecn_mode_set(struct tcp_sock *tp, u8 mode)
++{
++	tp->ecn_flags &= ~TCP_ECN_MODE_ANY;
++	tp->ecn_flags |= mode;
++}
+ 
+ enum tcp_tw_status {
+ 	TCP_TW_SUCCESS = 0,
+diff --git a/net/ipv4/tcp.c b/net/ipv4/tcp.c
+index 795ffa62cc0e..5f2c5d674e03 100644
+--- a/net/ipv4/tcp.c
++++ b/net/ipv4/tcp.c
+@@ -4128,7 +4128,7 @@ void tcp_get_info(struct sock *sk, struct tcp_info *info)
+ 		info->tcpi_rcv_wscale = tp->rx_opt.rcv_wscale;
+ 	}
+ 
+-	if (tp->ecn_flags & TCP_ECN_OK)
++	if (tcp_ecn_mode_any(tp))
+ 		info->tcpi_options |= TCPI_OPT_ECN;
+ 	if (tp->ecn_flags & TCP_ECN_SEEN)
+ 		info->tcpi_options |= TCPI_OPT_ECN_SEEN;
+diff --git a/net/ipv4/tcp_dctcp.c b/net/ipv4/tcp_dctcp.c
+index 8a45a4aea933..03abe0848420 100644
+--- a/net/ipv4/tcp_dctcp.c
++++ b/net/ipv4/tcp_dctcp.c
+@@ -90,7 +90,7 @@ __bpf_kfunc static void dctcp_init(struct sock *sk)
+ {
+ 	const struct tcp_sock *tp = tcp_sk(sk);
+ 
+-	if ((tp->ecn_flags & TCP_ECN_OK) ||
++	if (tcp_ecn_mode_any(tp) ||
+ 	    (sk->sk_state == TCP_LISTEN ||
+ 	     sk->sk_state == TCP_CLOSE)) {
+ 		struct dctcp *ca = inet_csk_ca(sk);
+diff --git a/net/ipv4/tcp_input.c b/net/ipv4/tcp_input.c
+index 84cf27a415df..e18b6af45054 100644
+--- a/net/ipv4/tcp_input.c
++++ b/net/ipv4/tcp_input.c
+@@ -340,7 +340,7 @@ static bool tcp_in_quickack_mode(struct sock *sk)
+ 
+ static void tcp_ecn_queue_cwr(struct tcp_sock *tp)
+ {
+-	if (tp->ecn_flags & TCP_ECN_OK)
++	if (tcp_ecn_mode_rfc3168(tp))
+ 		tp->ecn_flags |= TCP_ECN_QUEUE_CWR;
+ }
+ 
+@@ -367,7 +367,7 @@ static void tcp_data_ecn_check(struct sock *sk, const struct sk_buff *skb)
+ {
+ 	struct tcp_sock *tp = tcp_sk(sk);
+ 
+-	if (!(tcp_sk(sk)->ecn_flags & TCP_ECN_OK))
++	if (tcp_ecn_disabled(tp))
+ 		return;
+ 
+ 	switch (TCP_SKB_CB(skb)->ip_dsfield & INET_ECN_MASK) {
+@@ -400,19 +400,19 @@ static void tcp_data_ecn_check(struct sock *sk, const struct sk_buff *skb)
+ 
+ static void tcp_ecn_rcv_synack(struct tcp_sock *tp, const struct tcphdr *th)
+ {
+-	if ((tp->ecn_flags & TCP_ECN_OK) && (!th->ece || th->cwr))
+-		tp->ecn_flags &= ~TCP_ECN_OK;
++	if (tcp_ecn_mode_rfc3168(tp) && (!th->ece || th->cwr))
++		tcp_ecn_mode_set(tp, TCP_ECN_DISABLED);
+ }
+ 
+ static void tcp_ecn_rcv_syn(struct tcp_sock *tp, const struct tcphdr *th)
+ {
+-	if ((tp->ecn_flags & TCP_ECN_OK) && (!th->ece || !th->cwr))
+-		tp->ecn_flags &= ~TCP_ECN_OK;
++	if (tcp_ecn_mode_rfc3168(tp) && (!th->ece || !th->cwr))
++		tcp_ecn_mode_set(tp, TCP_ECN_DISABLED);
+ }
+ 
+ static bool tcp_ecn_rcv_ecn_echo(const struct tcp_sock *tp, const struct tcphdr *th)
+ {
+-	if (th->ece && !th->syn && (tp->ecn_flags & TCP_ECN_OK))
++	if (th->ece && !th->syn && tcp_ecn_mode_rfc3168(tp))
+ 		return true;
+ 	return false;
+ }
+diff --git a/net/ipv4/tcp_minisocks.c b/net/ipv4/tcp_minisocks.c
+index f3e4fc957219..e0ace096d0d6 100644
+--- a/net/ipv4/tcp_minisocks.c
++++ b/net/ipv4/tcp_minisocks.c
+@@ -453,7 +453,9 @@ EXPORT_SYMBOL(tcp_openreq_init_rwin);
+ static void tcp_ecn_openreq_child(struct tcp_sock *tp,
+ 				  const struct request_sock *req)
+ {
+-	tp->ecn_flags = inet_rsk(req)->ecn_ok ? TCP_ECN_OK : 0;
++	tcp_ecn_mode_set(tp, inet_rsk(req)->ecn_ok ?
++			     TCP_ECN_MODE_RFC3168 :
++			     TCP_ECN_DISABLED);
+ }
+ 
+ void tcp_ca_openreq_child(struct sock *sk, const struct dst_entry *dst)
+diff --git a/net/ipv4/tcp_output.c b/net/ipv4/tcp_output.c
+index 1515d69cabc5..5c6cefd57df5 100644
+--- a/net/ipv4/tcp_output.c
++++ b/net/ipv4/tcp_output.c
+@@ -325,7 +325,7 @@ static void tcp_ecn_send_synack(struct sock *sk, struct sk_buff *skb)
+ 	const struct tcp_sock *tp = tcp_sk(sk);
+ 
+ 	TCP_SKB_CB(skb)->tcp_flags &= ~TCPHDR_CWR;
+-	if (!(tp->ecn_flags & TCP_ECN_OK))
++	if (tcp_ecn_disabled(tp))
+ 		TCP_SKB_CB(skb)->tcp_flags &= ~TCPHDR_ECE;
+ 	else if (tcp_ca_needs_ecn(sk) ||
+ 		 tcp_bpf_ca_needs_ecn(sk))
+@@ -351,7 +351,7 @@ static void tcp_ecn_send_syn(struct sock *sk, struct sk_buff *skb)
+ 
+ 	if (use_ecn) {
+ 		TCP_SKB_CB(skb)->tcp_flags |= TCPHDR_ECE | TCPHDR_CWR;
+-		tp->ecn_flags = TCP_ECN_OK;
++		tcp_ecn_mode_set(tp, TCP_ECN_MODE_RFC3168);
+ 		if (tcp_ca_needs_ecn(sk) || bpf_needs_ecn)
+ 			INET_ECN_xmit(sk);
+ 	}
+@@ -381,7 +381,7 @@ static void tcp_ecn_send(struct sock *sk, struct sk_buff *skb,
+ {
+ 	struct tcp_sock *tp = tcp_sk(sk);
+ 
+-	if (tp->ecn_flags & TCP_ECN_OK) {
++	if (tcp_ecn_mode_rfc3168(tp)) {
+ 		/* Not-retransmitted data segment: set ECT and inject CWR. */
+ 		if (skb->len != tcp_header_len &&
+ 		    !before(TCP_SKB_CB(skb)->seq, tp->snd_nxt)) {
+-- 
+2.34.1
+

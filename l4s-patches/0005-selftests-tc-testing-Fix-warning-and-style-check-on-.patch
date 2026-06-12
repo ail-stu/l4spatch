@@ -1,0 +1,37 @@
+From 85b69a1e2f90d05e3a1553a6e256ef2646bb6812 Mon Sep 17 00:00:00 2001
+From: Chia-Yu Chang <chia-yu.chang@nokia-bell-labs.com>
+Date: Sat, 1 Nov 2025 20:06:10 +0100
+Subject: [PATCH 05/54] selftests/tc-testing: Fix warning and style check on
+ tdc.sh
+
+Replace exit code check with '! cmd' and add both quote and $(...)
+around 'nproc' to prevent warning and issue reported by shellcheck.
+
+Signed-off-by: Chia-Yu Chang <chia-yu.chang@nokia-bell-labs.com>
+---
+ tools/testing/selftests/tc-testing/tdc.sh | 5 ++---
+ 1 file changed, 2 insertions(+), 3 deletions(-)
+
+diff --git a/tools/testing/selftests/tc-testing/tdc.sh b/tools/testing/selftests/tc-testing/tdc.sh
+index cddff1772e10..c7f45feb418c 100755
+--- a/tools/testing/selftests/tc-testing/tdc.sh
++++ b/tools/testing/selftests/tc-testing/tdc.sh
+@@ -4,8 +4,7 @@
+ # If a module is required and was not compiled
+ # the test that requires it will fail anyways
+ try_modprobe() {
+-   modprobe -q -R "$1"
+-   if [ $? -ne 0 ]; then
++   if ! modprobe -q -R "$1"; then
+       echo "Module $1 not found... skipping."
+    else
+       modprobe "$1"
+@@ -63,4 +62,4 @@ try_modprobe sch_hfsc
+ try_modprobe sch_hhf
+ try_modprobe sch_htb
+ try_modprobe sch_teql
+-./tdc.py -J`nproc`
++./tdc.py -J"$(nproc)"
+-- 
+2.34.1
+

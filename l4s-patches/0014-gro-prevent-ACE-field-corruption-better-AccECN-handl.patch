@@ -1,0 +1,48 @@
+From aefebc90ea0852ba0109f24f0aecaed1afe0efea Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Ilpo=20J=C3=A4rvinen?= <ij@kernel.org>
+Date: Sat, 1 Nov 2025 14:42:10 +0100
+Subject: [PATCH 14/54] gro: prevent ACE field corruption & better AccECN
+ handling
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+There are important differences in how the CWR field behaves
+in RFC3168 and AccECN. With AccECN, CWR flag is part of the
+ACE counter and its changes are important so adjust the flags
+changed mask accordingly.
+
+Also, if CWR is there, set the Accurate ECN GSO flag to avoid
+corrupting CWR flag somewhere.
+
+Signed-off-by: Ilpo Järvinen <ij@kernel.org>
+Signed-off-by: Chia-Yu Chang <chia-yu.chang@nokia-bell-labs.com>
+---
+ net/ipv4/tcp_offload.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/net/ipv4/tcp_offload.c b/net/ipv4/tcp_offload.c
+index 33b83807d995..1f79fd54c976 100644
+--- a/net/ipv4/tcp_offload.c
++++ b/net/ipv4/tcp_offload.c
+@@ -332,7 +332,7 @@ struct sk_buff *tcp_gro_receive(struct list_head *head, struct sk_buff *skb,
+ 	th2 = tcp_hdr(p);
+ 	flush = (__force int)(flags & TCP_FLAG_CWR);
+ 	flush |= (__force int)((flags ^ tcp_flag_word(th2)) &
+-		  ~(TCP_FLAG_CWR | TCP_FLAG_FIN | TCP_FLAG_PSH));
++		  ~(TCP_FLAG_FIN | TCP_FLAG_PSH));
+ 	flush |= (__force int)(th->ack_seq ^ th2->ack_seq);
+ 	for (i = sizeof(*th); i < thlen; i += 4)
+ 		flush |= *(u32 *)((u8 *)th + i) ^
+@@ -409,7 +409,7 @@ void tcp_gro_complete(struct sk_buff *skb)
+ 	shinfo->gso_segs = NAPI_GRO_CB(skb)->count;
+ 
+ 	if (th->cwr)
+-		shinfo->gso_type |= SKB_GSO_TCP_ECN;
++		shinfo->gso_type |= SKB_GSO_TCP_ACCECN;
+ }
+ EXPORT_SYMBOL(tcp_gro_complete);
+ 
+-- 
+2.34.1
+

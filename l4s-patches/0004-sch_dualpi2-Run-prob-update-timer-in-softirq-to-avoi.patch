@@ -1,0 +1,45 @@
+From 5594b92f1f58f73841e34593c865daab66f5fdf5 Mon Sep 17 00:00:00 2001
+From: Chia-Yu Chang <chia-yu.chang@nokia-bell-labs.com>
+Date: Fri, 7 Nov 2025 17:48:26 +0100
+Subject: [PATCH 04/54] sch_dualpi2: Run prob update timer in softirq to avoid
+ deadlock
+
+Dualpi2 qdisc automatically sets a timer, and it will run constantly
+to update the probability. This timer acquires the qdisc root lock
+and runs in hardirq, while the qdisc root lock is also acquired
+whenever a packet arrives for this qdisc.
+
+Since the dualpi2 timer callback runs in hardirq, it may interrupt
+the packet processing running in softirq. And if they run on the same
+CPU, it will acquire the same lock and cause a deadlock.
+
+Signed-off-by: Chia-Yu Chang <chia-yu.chang@nokia-bell-labs.com>
+---
+ net/sched/sch_dualpi2.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/net/sched/sch_dualpi2.c b/net/sched/sch_dualpi2.c
+index dcac14d55828..ee9b38d125bb 100644
+--- a/net/sched/sch_dualpi2.c
++++ b/net/sched/sch_dualpi2.c
+@@ -923,7 +923,7 @@ static int dualpi2_init(struct Qdisc *sch, struct nlattr *opt,
+ 
+ 	q->sch = sch;
+ 	dualpi2_reset_default(sch);
+-	hrtimer_init(&q->pi2_timer, CLOCK_MONOTONIC, HRTIMER_MODE_ABS_PINNED);
++	hrtimer_init(&q->pi2_timer, CLOCK_MONOTONIC, HRTIMER_MODE_ABS_PINNED_SOFT);
+ 	q->pi2_timer.function = dualpi2_timer;
+ 
+ 	if (opt && nla_len(opt)) {
+@@ -934,7 +934,7 @@ static int dualpi2_init(struct Qdisc *sch, struct nlattr *opt,
+ 	}
+ 
+ 	hrtimer_start(&q->pi2_timer, next_pi2_timeout(q),
+-		      HRTIMER_MODE_ABS_PINNED);
++		      HRTIMER_MODE_ABS_PINNED_SOFT);
+ 	return 0;
+ }
+ 
+-- 
+2.34.1
+

@@ -1,0 +1,39 @@
+From 6732caebe80ba4ed101e3ce42b847e02e969c54a Mon Sep 17 00:00:00 2001
+From: Chia-Yu Chang <chia-yu.chang@nokia-bell-labs.com>
+Date: Mon, 3 Nov 2025 09:19:59 +0100
+Subject: [PATCH 40/54] tcp: move increment of num_retrans
+
+Before this patch, num_retrans = 0 for the first SYN/ACK and the first
+retransmitted SYN/ACK; however, an upcoming change will need to
+differentiate between those two conditions. This patch moves the
+increment of num_tranns before rtx_syn_ack() so we can distinguish
+between these two cases when making SYN/ACK.
+
+Signed-off-by: Chia-Yu Chang <chia-yu.chang@nokia-bell-labs.com>
+---
+ net/ipv4/inet_connection_sock.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/net/ipv4/inet_connection_sock.c b/net/ipv4/inet_connection_sock.c
+index fe7947f77406..776ce6590c48 100644
+--- a/net/ipv4/inet_connection_sock.c
++++ b/net/ipv4/inet_connection_sock.c
+@@ -904,10 +904,12 @@ static void syn_ack_recalc(struct request_sock *req,
+ 
+ int inet_rtx_syn_ack(const struct sock *parent, struct request_sock *req)
+ {
+-	int err = req->rsk_ops->rtx_syn_ack(parent, req);
++	int err;
+ 
+-	if (!err)
+-		req->num_retrans++;
++	WRITE_ONCE(req->num_retrans, req->num_retrans + 1);
++	err = req->rsk_ops->rtx_syn_ack(parent, req);
++	if (err)
++		WRITE_ONCE(req->num_retrans, req->num_retrans - 1);
+ 	return err;
+ }
+ EXPORT_SYMBOL(inet_rtx_syn_ack);
+-- 
+2.34.1
+

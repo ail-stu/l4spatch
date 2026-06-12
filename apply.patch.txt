@@ -1,0 +1,7 @@
+cd rpi-linux
+# check
+patch -p1 --dry-run < ../l4s-6.12.54.patch
+# apply 
+patch -p1 < ../l4s-6.12.54.patch
+# inspect any .rej.files
+find . -name "*.rej"

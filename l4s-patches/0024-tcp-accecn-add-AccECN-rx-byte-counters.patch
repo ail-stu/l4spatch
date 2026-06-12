@@ -1,0 +1,184 @@
+From 29015d9e2323faad4351ca479f3c3cd2b970b141 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Ilpo=20J=C3=A4rvinen?= <ij@kernel.org>
+Date: Sat, 1 Nov 2025 21:11:58 +0100
+Subject: [PATCH 24/54] tcp: accecn: add AccECN rx byte counters
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+These three byte counters track IP ECN field payload byte sums for
+all arriving (acceptable) packets for ECT0, ECT1, and CE. The
+AccECN option (added by a later patch in the series) echoes these
+counters back to sender side; therefore, it is placed within the
+group of tcp_sock_write_txrx.
+
+Signed-off-by: Ilpo Järvinen <ij@kernel.org>
+Signed-off-by: Neal Cardwell <ncardwell@google.com>
+Co-developed-by: Chia-Yu Chang <chia-yu.chang@nokia-bell-labs.com>
+Signed-off-by: Chia-Yu Chang <chia-yu.chang@nokia-bell-labs.com>
+---
+ .../networking/net_cachelines/tcp_sock.rst    |  1 +
+ include/linux/tcp.h                           |  4 +++
+ include/net/tcp_ecn.h                         | 29 ++++++++++++++++++-
+ net/ipv4/tcp.c                                |  3 +-
+ net/ipv4/tcp_input.c                          |  7 +++--
+ net/ipv4/tcp_minisocks.c                      |  2 +-
+ 6 files changed, 40 insertions(+), 6 deletions(-)
+
+diff --git a/Documentation/networking/net_cachelines/tcp_sock.rst b/Documentation/networking/net_cachelines/tcp_sock.rst
+index df35ea73ece0..9a463ab6a979 100644
+--- a/Documentation/networking/net_cachelines/tcp_sock.rst
++++ b/Documentation/networking/net_cachelines/tcp_sock.rst
+@@ -100,6 +100,7 @@ u32                           prr_out                 read_mostly         read_m
+ u32                           delivered               read_mostly         read_write          tcp_rate_skb_sent, tcp_newly_delivered(tx);tcp_ack, tcp_rate_gen, tcp_clean_rtx_queue (rx)
+ u32                           delivered_ce            read_mostly         read_write          tcp_rate_skb_sent(tx);tcp_rate_gen(rx)
+ u32                           received_ce             read_mostly         read_write
++u32[3]                        received_ecn_bytes      read_mostly         read_write
+ u8:4                          received_ce_pending     read_mostly         read_write
+ u8:2                          syn_ect_snt             write_mostly        read_write
+ u8:2                          syn_ect_rcv             read_mostly         read_write
+diff --git a/include/linux/tcp.h b/include/linux/tcp.h
+index 23aff8132d2b..82a1caacbefa 100644
+--- a/include/linux/tcp.h
++++ b/include/linux/tcp.h
+@@ -303,6 +303,10 @@ struct tcp_sock {
+ 	u32	delivered;	/* Total data packets delivered incl. rexmits */
+ 	u32	delivered_ce;	/* Like the above but only ECE marked packets */
+ 	u32	received_ce;	/* Like the above but for rcvd CE marked pkts */
++	u32	received_ecn_bytes[3]; /* received byte counters for three ECN
++					* types: INET_ECN_ECT_1, INET_ECN_ECT_0,
++					* and INET_ECN_CE
++					*/
+ 	u32	app_limited;	/* limited until "delivered" reaches this val */
+ 	u32	rcv_wnd;	/* Current receiver window		*/
+ /*
+diff --git a/include/net/tcp_ecn.h b/include/net/tcp_ecn.h
+index da0b355418bd..e7dbcd09e2bd 100644
+--- a/include/net/tcp_ecn.h
++++ b/include/net/tcp_ecn.h
+@@ -171,7 +171,7 @@ static inline void tcp_accecn_third_ack(struct sock *sk,
+ 
+ /* Updates Accurate ECN received counters from the received IP ECN field */
+ static inline void tcp_ecn_received_counters(struct sock *sk,
+-					     const struct sk_buff *skb)
++					     const struct sk_buff *skb, u32 len)
+ {
+ 	u8 ecnfield = TCP_SKB_CB(skb)->ip_dsfield & INET_ECN_MASK;
+ 	u8 is_ce = INET_ECN_is_ce(ecnfield);
+@@ -191,9 +191,24 @@ static inline void tcp_ecn_received_counters(struct sock *sk,
+ 		tp->received_ce += pcount;
+ 		tp->received_ce_pending = min(tp->received_ce_pending + pcount,
+ 					      0xfU);
++
++		if (len > 0)
++			tp->received_ecn_bytes[ecnfield - 1] += len;
+ 	}
+ }
+ 
++/* AccECN specification, 2.2: [...] A Data Receiver maintains four counters
++ * initialized at the start of the half-connection. [...] These byte counters
++ * reflect only the TCP payload length, excluding TCP header and TCP options.
++ */
++static inline void tcp_ecn_received_counters_payload(struct sock *sk,
++						     const struct sk_buff *skb)
++{
++	const struct tcphdr *th = (const struct tcphdr *)skb->data;
++
++	tcp_ecn_received_counters(sk, skb, skb->len - th->doff * 4);
++}
++
+ /* AccECN specification, 5.1: [...] a server can determine that it
+  * negotiated AccECN as [...] if the ACK contains an ACE field with
+  * the value 0b010 to 0b111 (decimal 2 to 7).
+@@ -232,10 +247,22 @@ static inline bool tcp_accecn_syn_requested(const struct tcphdr *th)
+ 	return ace && ace != 0x3;
+ }
+ 
++static inline void __tcp_accecn_init_bytes_counters(int *counter_array)
++{
++	BUILD_BUG_ON(INET_ECN_ECT_1 != 0x1);
++	BUILD_BUG_ON(INET_ECN_ECT_0 != 0x2);
++	BUILD_BUG_ON(INET_ECN_CE != 0x3);
++
++	counter_array[INET_ECN_ECT_1 - 1] = 0;
++	counter_array[INET_ECN_ECT_0 - 1] = 0;
++	counter_array[INET_ECN_CE - 1] = 0;
++}
++
+ static inline void tcp_accecn_init_counters(struct tcp_sock *tp)
+ {
+ 	tp->received_ce = 0;
+ 	tp->received_ce_pending = 0;
++	__tcp_accecn_init_bytes_counters(tp->received_ecn_bytes);
+ }
+ 
+ /* Used for make_synack to form the ACE flags */
+diff --git a/net/ipv4/tcp.c b/net/ipv4/tcp.c
+index c5570799618b..eef4f887adc5 100644
+--- a/net/ipv4/tcp.c
++++ b/net/ipv4/tcp.c
+@@ -5050,6 +5050,7 @@ static void __init tcp_struct_check(void)
+ 	CACHELINE_ASSERT_GROUP_MEMBER(struct tcp_sock, tcp_sock_write_txrx, delivered);
+ 	CACHELINE_ASSERT_GROUP_MEMBER(struct tcp_sock, tcp_sock_write_txrx, delivered_ce);
+ 	CACHELINE_ASSERT_GROUP_MEMBER(struct tcp_sock, tcp_sock_write_txrx, received_ce);
++	CACHELINE_ASSERT_GROUP_MEMBER(struct tcp_sock, tcp_sock_write_txrx, received_ecn_bytes);
+ 	CACHELINE_ASSERT_GROUP_MEMBER(struct tcp_sock, tcp_sock_write_txrx, app_limited);
+ 	CACHELINE_ASSERT_GROUP_MEMBER(struct tcp_sock, tcp_sock_write_txrx, rcv_wnd);
+ 	CACHELINE_ASSERT_GROUP_MEMBER(struct tcp_sock, tcp_sock_write_txrx, rx_opt);
+@@ -5057,7 +5058,7 @@ static void __init tcp_struct_check(void)
+ 	/* 32bit arches with 8byte alignment on u64 fields might need padding
+ 	 * before tcp_clock_cache.
+ 	 */
+-	CACHELINE_ASSERT_GROUP_SIZE(struct tcp_sock, tcp_sock_write_txrx, 95 + 4);
++	CACHELINE_ASSERT_GROUP_SIZE(struct tcp_sock, tcp_sock_write_txrx, 107 + 4);
+ 
+ 	/* RX read-write hotpath cache lines */
+ 	CACHELINE_ASSERT_GROUP_MEMBER(struct tcp_sock, tcp_sock_write_rx, bytes_received);
+diff --git a/net/ipv4/tcp_input.c b/net/ipv4/tcp_input.c
+index b89a4571585f..b6ef7060c268 100644
+--- a/net/ipv4/tcp_input.c
++++ b/net/ipv4/tcp_input.c
+@@ -6256,7 +6256,7 @@ void tcp_rcv_established(struct sock *sk, struct sk_buff *skb)
+ 					flag |= __tcp_replace_ts_recent(tp,
+ 									delta);
+ 
+-				tcp_ecn_received_counters(sk, skb);
++				tcp_ecn_received_counters(sk, skb, 0);
+ 
+ 				/* We know that such packets are checksummed
+ 				 * on entry.
+@@ -6302,7 +6302,8 @@ void tcp_rcv_established(struct sock *sk, struct sk_buff *skb)
+ 			/* Bulk data transfer: receiver */
+ 			tcp_cleanup_skb(skb);
+ 			__skb_pull(skb, tcp_header_len);
+-			tcp_ecn_received_counters(sk, skb);
++			tcp_ecn_received_counters(sk, skb,
++						  len - tcp_header_len);
+ 			eaten = tcp_queue_rcv(sk, skb, &fragstolen);
+ 
+ 			tcp_event_data_recv(sk, skb);
+@@ -6343,7 +6344,7 @@ void tcp_rcv_established(struct sock *sk, struct sk_buff *skb)
+ 		return;
+ 
+ step5:
+-	tcp_ecn_received_counters(sk, skb);
++	tcp_ecn_received_counters_payload(sk, skb);
+ 
+ 	reason = tcp_ack(sk, skb, FLAG_SLOWPATH | FLAG_UPDATE_TS_RECENT);
+ 	if ((int)reason < 0) {
+diff --git a/net/ipv4/tcp_minisocks.c b/net/ipv4/tcp_minisocks.c
+index be36cb8fc235..996e5a6c4037 100644
+--- a/net/ipv4/tcp_minisocks.c
++++ b/net/ipv4/tcp_minisocks.c
+@@ -462,7 +462,7 @@ static void tcp_ecn_openreq_child(struct sock *sk,
+ 		tcp_ecn_mode_set(tp, TCP_ECN_MODE_ACCECN);
+ 		tp->syn_ect_snt = treq->syn_ect_snt;
+ 		tcp_accecn_third_ack(sk, skb, treq->syn_ect_snt);
+-		tcp_ecn_received_counters(sk, skb);
++		tcp_ecn_received_counters_payload(sk, skb);
+ 	} else {
+ 		tcp_ecn_mode_set(tp, inet_rsk(req)->ecn_ok ?
+ 				     TCP_ECN_MODE_RFC3168 :
+-- 
+2.34.1
+

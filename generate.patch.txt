@@ -1,0 +1,21 @@
+git clone https://github.com/L4STeam/linux.git l4s-linux
+cd l4s-linux
+git checkout l4steam-6.12.y
+! Check the base
+git log --oneline -1
+# Find where it diverges from stable
+git log --oneline | grep "Linux 6.12" 
+# Look for something like: c1859a8cfe84 Linux 6.12.54
+
+# Add vanilla stable kernel from Linus as a remote
+git remote add stable https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git
+git fetch stable tag v6.12.54 --no-tags
+
+# generate the patch in single file
+git diff v6.12.54..HEAD > ../l4s-6.12.54.patch
+# or as individual commit patches for selective apply
+git format-patch v6.12.54..HEAD --output-directory ./l4s-patches/
+
+# Clone the RPi 6.12.y latest kernel
+cd ..
+git clone --depth=1 -b rpi-6.12.y https://github.com/raspberrypi/linux.git rpi-linux

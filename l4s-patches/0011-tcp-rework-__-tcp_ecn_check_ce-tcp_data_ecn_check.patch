@@ -1,0 +1,78 @@
+From 749438506890f0dac9eda9f0c48045841e581142 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Ilpo=20J=C3=A4rvinen?= <ij@kernel.org>
+Date: Sat, 1 Nov 2025 14:23:27 +0100
+Subject: [PATCH 11/54] tcp: rework {__,}tcp_ecn_check_ce() ->
+ tcp_data_ecn_check()
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Rename tcp_ecn_check_ce to tcp_data_ecn_check as it is
+called only for data segments, not for ACKs (with AccECN,
+also ACKs may get ECN bits).
+
+The extra "layer" in tcp_ecn_check_ce() function just
+checks for ECN being enabled, that can be moved into
+tcp_ecn_field_check rather than having the __ variant.
+
+No functional changes.
+
+Signed-off-by: Ilpo Järvinen <ij@kernel.org>
+Signed-off-by: Chia-Yu Chang <chia-yu.chang@nokia-bell-labs.com>
+---
+ net/ipv4/tcp_input.c | 15 ++++++---------
+ 1 file changed, 6 insertions(+), 9 deletions(-)
+
+diff --git a/net/ipv4/tcp_input.c b/net/ipv4/tcp_input.c
+index ec91d47446e1..84cf27a415df 100644
+--- a/net/ipv4/tcp_input.c
++++ b/net/ipv4/tcp_input.c
+@@ -363,10 +363,13 @@ static void tcp_ecn_withdraw_cwr(struct tcp_sock *tp)
+ 	tp->ecn_flags &= ~TCP_ECN_QUEUE_CWR;
+ }
+ 
+-static void __tcp_ecn_check_ce(struct sock *sk, const struct sk_buff *skb)
++static void tcp_data_ecn_check(struct sock *sk, const struct sk_buff *skb)
+ {
+ 	struct tcp_sock *tp = tcp_sk(sk);
+ 
++	if (!(tcp_sk(sk)->ecn_flags & TCP_ECN_OK))
++		return;
++
+ 	switch (TCP_SKB_CB(skb)->ip_dsfield & INET_ECN_MASK) {
+ 	case INET_ECN_NOT_ECT:
+ 		/* Funny extension: if ECT is not set on a segment,
+@@ -395,12 +398,6 @@ static void __tcp_ecn_check_ce(struct sock *sk, const struct sk_buff *skb)
+ 	}
+ }
+ 
+-static void tcp_ecn_check_ce(struct sock *sk, const struct sk_buff *skb)
+-{
+-	if (tcp_sk(sk)->ecn_flags & TCP_ECN_OK)
+-		__tcp_ecn_check_ce(sk, skb);
+-}
+-
+ static void tcp_ecn_rcv_synack(struct tcp_sock *tp, const struct tcphdr *th)
+ {
+ 	if ((tp->ecn_flags & TCP_ECN_OK) && (!th->ece || th->cwr))
+@@ -868,7 +865,7 @@ static void tcp_event_data_recv(struct sock *sk, struct sk_buff *skb)
+ 	icsk->icsk_ack.lrcvtime = now;
+ 	tcp_save_lrcv_flowlabel(sk, skb);
+ 
+-	tcp_ecn_check_ce(sk, skb);
++	tcp_data_ecn_check(sk, skb);
+ 
+ 	if (skb->len >= 128)
+ 		tcp_grow_window(sk, skb, true);
+@@ -5044,7 +5041,7 @@ static void tcp_data_queue_ofo(struct sock *sk, struct sk_buff *skb)
+ 	bool fragstolen;
+ 
+ 	tcp_save_lrcv_flowlabel(sk, skb);
+-	tcp_ecn_check_ce(sk, skb);
++	tcp_data_ecn_check(sk, skb);
+ 
+ 	if (unlikely(tcp_try_rmem_schedule(sk, skb, skb->truesize))) {
+ 		NET_INC_STATS(sock_net(sk), LINUX_MIB_TCPOFODROP);
+-- 
+2.34.1
+
